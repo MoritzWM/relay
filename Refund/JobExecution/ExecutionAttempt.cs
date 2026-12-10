@@ -99,7 +99,8 @@ public sealed record ExecutionQueuePolicy(
     int QueueId,
     ExecutionBackendKind BackendKind,
     ResourceVector? Capacity = null,
-    string BackendConfiguration = null);
+    string BackendConfiguration = null,
+    TimeSpan? StatusPollInterval = null);
 
 public sealed record ExecutionHistoryEntry(
     ExecutionPhase Phase,

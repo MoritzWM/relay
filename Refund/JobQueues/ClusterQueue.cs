@@ -33,6 +33,13 @@ public sealed class ClusterQueue : JobQueue
     [RelayProperty]
     public int ManagedGpus { get; set; } = 1;
 
+    /// <summary>
+    /// Seconds between scheduler status checks for this queue's jobs and workers. Cancellation and
+    /// stopping are still observed every daemon tick so aborts stay responsive.
+    /// </summary>
+    [RelayProperty]
+    public int StatusPollIntervalSeconds { get; set; } = 1;
+
     public bool IsManaged => SchedulerType == ClusterScheduler.Managed;
 
     public string ManagedDisabledReason { get; internal set; }

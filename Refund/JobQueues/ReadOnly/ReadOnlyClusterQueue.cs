@@ -36,6 +36,9 @@ public sealed class ReadOnlyClusterQueue : ReadOnlyJobQueue
     /// <summary>Gets the number of GPUs on this host.</summary>
     public int ManagedGpus => _queue.ManagedGpus;
 
+    /// <summary>Gets the seconds between scheduler status checks for running jobs.</summary>
+    public int StatusPollIntervalSeconds => _queue.StatusPollIntervalSeconds;
+
     /// <summary>Gets whether Relay schedules this queue's jobs itself.</summary>
     public bool IsManaged => _queue.IsManaged;
 

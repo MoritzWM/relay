@@ -38,6 +38,13 @@ public sealed class ExecutionCoordinator
         _queues[queue.QueueId] = queue;
     }
 
+    internal DateTimeOffset UtcNow => _timeProvider.GetUtcNow();
+
+    /// <summary>Queues whose scheduler status is checked less often than every daemon tick.</summary>
+    internal IReadOnlyDictionary<int, TimeSpan> StatusPollIntervals() => _queues.Values
+        .Where(queue => queue.StatusPollInterval > TimeSpan.Zero)
+        .ToDictionary(queue => queue.QueueId, queue => queue.StatusPollInterval.Value);
+
     public void RemoveQueue(int queueId)
     {
         if (_attempts.Values.Any(attempt => attempt.QueueId == queueId && !attempt.IsTerminal))

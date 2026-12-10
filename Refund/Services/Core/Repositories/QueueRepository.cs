@@ -731,7 +731,10 @@ public sealed class QueueRepository
                     Math.Max(0, cluster.ManagedMemoryGb),
                     Math.Max(0, cluster.ManagedGpus))
                 : null,
-            cluster.ToJson().ToJsonString());
+            cluster.ToJson().ToJsonString(),
+            cluster.IsManaged || cluster.StatusPollIntervalSeconds <= 1
+                ? null
+                : TimeSpan.FromSeconds(cluster.StatusPollIntervalSeconds));
     }
 
     internal static ResourceVector RequestFor(Job job, JobQueue queue)

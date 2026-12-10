@@ -121,6 +121,8 @@ Relay is a platform for cryo-EM data processing workflows with these key compone
   its submission budget. Scale-down requests immediate cancellation and retains stopping workers until
   terminal evidence arrives. Workers ending within 10 minutes of starting spend the budget and back
   replacements off; longer-lived and preempted (Slurm PREEMPTED) ones give their submission back.
+- External scheduler queues have `StatusPollIntervalSeconds` (default 1): Pending/Running attempts
+  and their worker listings are observed at most that often; Cancelling/Stopping are observed every tick.
 - See `docs/superpowers/specs/2026-09-06-unified-job-execution-design.md` for the contract and
   `docs/execution-review-2026-09-13.md` for review findings, corrections, and accepted boundaries.
 

@@ -15,6 +15,12 @@ public sealed class ExecutionRuntime : IAsyncDisposable
     private readonly ConcurrentDictionary<Guid, PreparationCancellation> _preparations = new();
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _maintenanceGates = new();
     private readonly Dictionary<Guid, ProjectionFingerprint> _projected = new();
+    // Daemon ticks are periodic, so a check counts as due slightly early; otherwise timer jitter
+    // would push a 5 s interval to 6 s.
+    internal static readonly TimeSpan StatusPollSlack = TimeSpan.FromMilliseconds(500);
+    private readonly ConcurrentDictionary<Guid, DateTimeOffset> _lastObserved = new();
+    private readonly ConcurrentDictionary<(Guid Attempt, string Scheduler), DateTimeOffset> _lastWorkersObserved = new();
+    private IReadOnlyDictionary<int, TimeSpan> _statusPollIntervals = new Dictionary<int, TimeSpan>();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly object _shutdownSync = new();
     private readonly ILogger _logger = Log.ForContext<ExecutionRuntime>();
@@ -285,7 +291,12 @@ public sealed class ExecutionRuntime : IAsyncDisposable
                 or ExecutionPhase.Running
                 or ExecutionPhase.Cancelling
                 or ExecutionPhase.Stopping)
-            await ObserveAttemptAsync(attempt, cancellationToken);
+        {
+            // Stopping work is always followed closely; steady states honor the queue's interval.
+            bool steady = attempt.Phase is ExecutionPhase.Pending or ExecutionPhase.Running;
+            if (!steady || StatusPollDue(_lastObserved, attempt.Id, PollIntervalFor(attempt.QueueId)))
+                await ObserveAttemptAsync(attempt, cancellationToken);
+        }
 
         var current = FindAttempt(attempt.Id);
         if (current == null || current.Phase.IsTerminal())
@@ -302,7 +313,43 @@ public sealed class ExecutionRuntime : IAsyncDisposable
                 .ToArray()))
             .Where(listing => listing.Receipts.Length > 0)
             .GroupBy(listing => listing.Group.BackendConfiguration)
-            .Select(scheduler => ObserveWorkersAsync(current, scheduler.ToArray(), cancellationToken)));
+            .Where(scheduler => WorkerListingDue(current.Id, scheduler.Key, scheduler.ToArray()))
+            .Select(scheduler => ObserveWorkersAsync(current, scheduler.ToArray(), cancellationToken))
+            .ToArray());
+    }
+
+    // Stopping workers are always followed closely; otherwise the most frequent interval among the
+    // listed groups' queues applies, so sharing a scheduler never slows a group down.
+    private bool WorkerListingDue(Guid attemptId, string scheduler, IReadOnlyList<WorkerListing> listings)
+    {
+        bool stopping = listings.Any(listing => listing.Group.Workers.Any(worker =>
+            worker.Phase is WorkerPhase.Cancelling or WorkerPhase.Stopping));
+        var interval = listings
+            .Select(listing => PollIntervalFor(listing.Group.QueueId))
+            .Min();
+        return StatusPollDue(_lastWorkersObserved, (attemptId, scheduler), stopping ? TimeSpan.Zero : interval);
+    }
+
+    private TimeSpan PollIntervalFor(int queueId) =>
+        _statusPollIntervals.TryGetValue(queueId, out var interval) ? interval : TimeSpan.Zero;
+
+    /// <summary>
+    /// Whether a scheduler status check is due under the given poll interval; claims the slot
+    /// when it is, so the interval is measured from the start of one check to the next.
+    /// </summary>
+    private bool StatusPollDue<TKey>(
+        ConcurrentDictionary<TKey, DateTimeOffset> lastChecks,
+        TKey key,
+        TimeSpan interval)
+    {
+        var now = _coordinator.UtcNow;
+        if (interval > TimeSpan.Zero &&
+            lastChecks.TryGetValue(key, out var last) &&
+            now - last < interval - StatusPollSlack)
+            return false;
+
+        lastChecks[key] = now;
+        return true;
     }
 
     private async Task<TResult> MutateAsync<TResult>(
@@ -336,6 +383,7 @@ public sealed class ExecutionRuntime : IAsyncDisposable
         await _gate.WaitAsync(cancellationToken);
         try
         {
+            _statusPollIntervals = _coordinator.StatusPollIntervals();
             effects = await CommitAsync(cancellationToken);
         }
         finally
@@ -421,6 +469,9 @@ public sealed class ExecutionRuntime : IAsyncDisposable
             foreach (var attemptId in terminalAttempts)
             {
                 _projected.Remove(attemptId);
+                _lastObserved.TryRemove(attemptId, out _);
+                foreach (var key in _lastWorkersObserved.Keys.Where(key => key.Attempt == attemptId))
+                    _lastWorkersObserved.TryRemove(key, out _);
                 _maintenanceGates.TryRemove(attemptId, out var maintenanceGate);
                 maintenanceGate?.Dispose();
             }

@@ -926,6 +926,113 @@ public class ExecutionRuntimeTests
             .Select(group => group.Workers.Count(worker => worker.Receipt != null))
             .SequenceEqual(counts));
 
+    [Fact]
+    public async Task StatusPollIntervalThrottlesSchedulerObservation()
+    {
+        var clock = new Clock();
+        var operations = new FakeOperations();
+        var slowQueue = new ExecutionQueuePolicy(
+            2, ExecutionBackendKind.ExternalScheduler, StatusPollInterval: TimeSpan.FromSeconds(5));
+        await using var runtime = new ExecutionRuntime(
+            new ExecutionCoordinator([LocalQueue, slowQueue], clock), operations,
+            new RecordingStateStore(), _ => Task.CompletedTask);
+        await runtime.InitializeAsync();
+        await runtime.RequestRunAsync(new JobAddress(1, 1, 1), 2, ResourceVector.None, true);
+        await WaitUntilAsync(() => runtime.Attempts.Single().Receipt != null);
+
+        await runtime.TickAsync();
+        Assert.Equal(1, operations.ObserveCalls);
+
+        for (int i = 0; i < 4; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await runtime.TickAsync();
+        }
+        Assert.Equal(1, operations.ObserveCalls);
+
+        // A tick that lands slightly before the full interval still counts as due.
+        clock.Advance(TimeSpan.FromSeconds(0.7));
+        await runtime.TickAsync();
+        Assert.Equal(2, operations.ObserveCalls);
+    }
+
+    [Fact]
+    public async Task QueuesWithoutPollIntervalAreObservedEveryTick()
+    {
+        var clock = new Clock();
+        var operations = new FakeOperations();
+        var queue = new ExecutionQueuePolicy(2, ExecutionBackendKind.ExternalScheduler);
+        await using var runtime = new ExecutionRuntime(
+            new ExecutionCoordinator([LocalQueue, queue], clock), operations,
+            new RecordingStateStore(), _ => Task.CompletedTask);
+        await runtime.InitializeAsync();
+        await runtime.RequestRunAsync(new JobAddress(1, 1, 1), 2, ResourceVector.None, true);
+        await WaitUntilAsync(() => runtime.Attempts.Single().Receipt != null);
+
+        await runtime.TickAsync();
+        await runtime.TickAsync();
+        await runtime.TickAsync();
+
+        Assert.Equal(3, operations.ObserveCalls);
+    }
+
+    [Fact]
+    public async Task PollIntervalChangesApplyToRunningAttempts()
+    {
+        var clock = new Clock();
+        var operations = new FakeOperations();
+        await using var runtime = new ExecutionRuntime(
+            new ExecutionCoordinator(
+                [LocalQueue, new ExecutionQueuePolicy(2, ExecutionBackendKind.ExternalScheduler)], clock),
+            operations, new RecordingStateStore(), _ => Task.CompletedTask);
+        await runtime.InitializeAsync();
+        await runtime.RequestRunAsync(new JobAddress(1, 1, 1), 2, ResourceVector.None, true);
+        await WaitUntilAsync(() => runtime.Attempts.Single().Receipt != null);
+        await runtime.TickAsync();
+
+        await runtime.UpsertQueueAsync(new ExecutionQueuePolicy(
+            2, ExecutionBackendKind.ExternalScheduler, StatusPollInterval: TimeSpan.FromSeconds(30)));
+        clock.Advance(TimeSpan.FromSeconds(10));
+        await runtime.TickAsync();
+
+        Assert.Equal(1, operations.ObserveCalls);
+    }
+
+    [Fact]
+    public async Task WorkerListingHonorsTheWorkerQueueInterval()
+    {
+        var clock = new Clock();
+        var operations = new FakeOperations();
+        var workerQueue = new ExecutionQueuePolicy(
+            2, ExecutionBackendKind.ExternalScheduler, StatusPollInterval: TimeSpan.FromSeconds(10));
+        await using var runtime = new ExecutionRuntime(
+            new ExecutionCoordinator([LocalQueue, workerQueue], clock), operations,
+            new RecordingStateStore(), _ => Task.CompletedTask);
+        await runtime.InitializeAsync();
+        await runtime.RequestRunAsync(new JobAddress(1, 1, 1), -1, ResourceVector.None, true,
+            SinglePool.Request(2, 1, 1));
+        await WaitForPoolAsync(runtime, 1);
+
+        await runtime.TickAsync();
+        int afterFirst = operations.WorkerListings.Count;
+        Assert.True(afterFirst >= 1);
+
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await runtime.TickAsync();
+        Assert.Equal(afterFirst, operations.WorkerListings.Count);
+
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await runtime.TickAsync();
+        Assert.Equal(afterFirst + 1, operations.WorkerListings.Count);
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        private DateTimeOffset _now = DateTimeOffset.Parse("2026-10-08T00:00:00Z");
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan duration) => _now += duration;
+    }
+
     private static Task WaitForPoolAsync(ExecutionRuntime runtime, int count) => WaitUntilAsync(() =>
         runtime.Attempts.Single().Phase == ExecutionPhase.Running &&
         runtime.Attempts.Single().WorkerGroups.Single().Workers.Count(worker => worker.Receipt != null) == count);
@@ -1043,10 +1150,16 @@ public class ExecutionRuntimeTests
                 new BackendReceipt(attempt.Id.ToString()), true));
         }
 
+        private int _observeCalls;
+        public int ObserveCalls => Volatile.Read(ref _observeCalls);
+
         public Task<BackendObservation> ObserveAsync(
             ExecutionAttemptSnapshot attempt,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(ObserveResult);
+            CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _observeCalls);
+            return Task.FromResult(ObserveResult);
+        }
 
         public Task ActivateAsync(
             ExecutionAttemptSnapshot attempt,

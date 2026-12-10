@@ -261,6 +261,19 @@
                                 <RelayTextInput Value="@_selectedQueue.CancelManyJobsTemplate"
                                                  ValueChanged="@(value => HandleFieldChanged(value, nameof(ClusterQueue.CancelManyJobsTemplate)))" />
                             </div>
+
+                            <div class="settings-field">
+                                <span>Status poll interval (seconds)</span>
+
+                                <div class="setting-variable-chips">
+                                    How often Relay asks the scheduler about running jobs and workers. Raise it to
+                                    reduce load on the scheduler; aborts are still followed every second.
+                                </div>
+
+                                <FluentNumberInput Value="@_selectedQueue.StatusPollIntervalSeconds"
+                                                   ValueChanged="@(value => HandleFieldChanged(Math.Max(1, value), nameof(ClusterQueue.StatusPollIntervalSeconds)))"
+                                                   TValue="int" Min="1" />
+                            </div>
                             }
 
                             @if (IsManagedQueue)
